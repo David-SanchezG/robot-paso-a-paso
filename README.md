@@ -23,6 +23,14 @@ Código de la serie en vídeo que convierte una pantalla en un robot con intelig
 | 13 | [Nota si lo mueves](paso-13/paso-13.ino) | Sensor MPU-6050 |
 | 14 | [Oye palmadas](paso-14/paso-14.ino) | Micrófono INMP441 |
 | 15 | [Recuerda sus ajustes](paso-15/paso-15.ino) | — |
+| 16 | [Estrena carcasa](paso-16/paso-16.ino) | Piezas impresas, insertos M3 y tornillos |
+| 17 | [Funciona sin cable](paso-17/paso-17.ino) | Batería 2S con protección, cargador 2S, convertidor de 5 V y 5 A, fusibles e interruptor |
+| 18 | [Pasa a placa soldada](paso-18/paso-18.ino) | Placa perforada, zócalos, conectores JST-XH y borneras |
+| 19 | [Gira la cabeza](paso-19/paso-19.ino) | PCA9685, servo MG90S y condensador de 1000 µF |
+| 20 | [Asiente](paso-20/paso-20.ino) | Segundo servo MG90S |
+| 21 | [Sigue tu mano](paso-21/paso-21.ino) | Segundo VL53L1X |
+| 22 | [Mueve los brazos](paso-22/paso-22.ino) | 2 servos MG90S y 2 brazos impresos |
+| 23 | [Combina gestos](paso-23/paso-23.ino) | — |
 
 El resto de pasos se añadirá a medida que se publiquen los vídeos.
 
@@ -48,6 +56,20 @@ Desde el paso 9, escribe tu wifi en `secretos.h` antes de cargar. **No subas ese
 
 `ESP_I2S`, `WiFi`, `Preferences`, `WebServer` y `ESPmDNS` ya vienen con las placas esp32.
 
+## Carcasa
+
+Las piezas para imprimir están en [`carcasa/stl`](carcasa/stl) y las medidas se cambian en [`carcasa/carcasa.py`](carcasa/carcasa.py). El encaje se ha comprobado por ordenador, sin imprimirlo. La pieza mayor mide 160 × 160 × 90 mm.
+
+![Robot montado](carcasa/carcasa.png)
+
+## Seguridad
+
+- Compra la batería ya montada y con protección. No sueldes celdas.
+- Cárgala con el robot apagado y vigilándola.
+- Comprueba la polaridad y los 5 V con un multímetro antes de conectar la placa.
+- Del paso 17 al 30, quita el puente del pin 5V antes de enchufar el USB del ordenador. Para volver a usar la batería, desenchufa primero el USB y pon después el puente.
+- Haz las primeras pruebas de movimiento en el suelo y lejos de escaleras.
+
 ## Pines
 
 | Pin | Conexión | Desde el paso |
@@ -67,5 +89,7 @@ Desde el paso 9, escribe tu wifi en `secretos.h` antes de cargar. **No subas ese
 | 5V | Fila de 5 V: amplificador y radar | 11 |
 | 38 | Radar, OUT | 11 |
 | 15 | Micrófono, SD (comparte los pines 5 y 6 con el amplificador) | 14 |
+| 1 | Tensión de la batería, con divisor de 100 kΩ y 47 kΩ | 17 |
+| 17 | XSHUT del sensor de distancia derecho | 21 |
 
 La pantalla y los sensores se alimentan a 3,3 V. El amplificador, al pin de 5 V de la placa. Conecta siempre con el USB desenchufado.

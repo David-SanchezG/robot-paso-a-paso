@@ -1,0 +1,1308 @@
+// Paso 18 de 40: pasa a placa soldada
+#include "SPI.h"
+#include "WiFi.h"
+#include <time.h>
+#include "secretos.h"     // nombre y clave de tu wifi
+#include "Wire.h"
+#include "BH1750.h"
+#include "Adafruit_BME280.h"
+#include "VL53L1X.h"
+#include "Adafruit_MPU6050.h"
+#include "ESP_I2S.h"
+#include "Preferences.h"
+#include <math.h>
+#include "esp_sleep.h"
+#include "Adafruit_GFX.h"
+#include "Adafruit_ILI9341.h"
+
+// Pines del paso 1
+const int PIN_DC = 9,    PIN_CS = 10;
+const int PIN_MOSI = 11, PIN_SCK = 12;
+
+// Pulsador del paso 5: entre el pin 14 y masa
+const int PIN_BOTON = 14;
+const unsigned long REBOTE_MS = 30;   // tiempo en que se ignoran cambios
+
+// Sensor táctil TTP223 del paso 6: da un uno mientras se toca
+const int PIN_TACTIL = 48;
+const unsigned long CALIBRADO_MS = 500;     // al encender, sin tocar
+const unsigned long GUSTO_MS = 1500;        // dura tras soltar
+const int OJO_ALTO_GUSTO = 40;              // ojos entornados de gusto
+
+// Sensor de luz BH1750 del paso 7
+const int PIN_SDA = 8, PIN_SCL = 18;
+const uint8_t LUZ_DIRECCION = 0x23;
+const float LUX_DORMIR = 5.0;               // por debajo, está oscuro
+const float LUX_DESPERTAR = 15.0;           // por encima, hay luz
+const unsigned long OSCURO_MS = 3000;       // tiempo a oscuras para dormir
+const unsigned long LEER_LUZ_MS = 200;
+const unsigned long INFORMAR_LUZ_MS = 1000;
+const unsigned long Z_MS = 2000;            // lo que tarda la Z en subir
+
+// Amplificador MAX98357A del paso 8
+const int PIN_BCLK = 5, PIN_LRC = 6, PIN_DIN = 7;
+// BCLK y LRC los comparte el micrófono, que responde por SD
+const int PIN_SD = 15;
+const uint32_t MUESTRAS_POR_SEGUNDO = 16000;
+const float VOLUMEN_MAXIMO = 0.30;           // el volumen 10
+const int VOLUMEN_INICIAL = 5;               // de 0 a 10: un 15 %
+const int RAMPA = 160;                       // 10 ms de entrada y salida
+const int TROZO = 256;                       // muestras por envío
+const int SILENCIO_FINAL = 2048;             // limpia la cola de salida
+
+// Sonidos: cada uno son dos notas
+enum Sonido { SALUDO, BOTON, CARICIA, DORMIR, DESPERTAR, EN_PUNTO, SUSTO, MAREO, AVISO_BATERIA,
+              TOTAL_SONIDOS };
+struct Nota { float hercios; int ms; };
+const Nota MELODIAS[TOTAL_SONIDOS][2] = {
+  { {523, 150}, {784, 250} },   // saludo
+  { {880,  60}, {880,   0} },   // botón (una sola nota)
+  { {659, 120}, {988, 200} },   // caricia
+  { {440, 250}, {262, 400} },   // dormir
+  { {392, 120}, {659, 180} },   // despertar
+  { {988, 120}, {1319, 250} },  // en punto
+  { {1568, 90}, {1568,   0} },  // susto (una sola nota)
+  { {700, 200}, {350,  350} },  // mareo
+  { {330, 200}, {220,  300} }   // batería baja
+};
+
+// Hora por internet del paso 9
+// Zona de la España peninsular: cambia sola entre invierno y verano
+const char *ZONA = "CET-1CEST,M3.5.0,M10.5.0/3";
+const unsigned long LARGA_MS = 1000;            // pulsación larga
+const unsigned long INFO_MS = 3000;             // lo que dura cada pantalla
+const unsigned long REINTENTO_WIFI_MS = 30000;  // si no conecta, insiste
+
+// Sensor BME280 del paso 10, en los mismos cables que el de luz
+const uint8_t CLIMA_DIRECCION = 0x76;       // la de casi todos los módulos
+const uint8_t CLIMA_DIRECCION_2 = 0x77;     // la de algunos
+const unsigned long LEER_CLIMA_MS = 10000;
+const float CALOR_C = 28.0;                 // por encima, cara de agobio
+const float FRIO_C = 16.0;                  // por debajo, tirita
+const int TEMBLOR = 3;                      // puntos a cada lado
+
+// Radar HLK-LD2410C del paso 11: su salida da un uno si hay alguien
+const int PIN_RADAR = 38;
+const unsigned long SALUDAR_TRAS_MS = 60000;      // ausencia para saludar
+const unsigned long DORMIR_SIN_NADIE_MS = 120000; // ausencia para dormirse
+const unsigned long SALUDO_FELIZ_MS = 3000;
+
+// Sensor de distancia VL53L1X del paso 12 (dirección 0x29)
+const uint32_t MEDIR_MS = 50;              // una medida cada 50 ms
+const int LEJOS_MM = 500;                  // empiezan a crecer los ojos
+const int BIZCO_MM = 150;                  // por debajo, se juntan
+const int SUSTO_MM = 80;                   // por debajo, sorpresa y pitido
+const int FIN_SUSTO_MM = 100;              // margen para que no dude
+const int SIN_OBJETO_MM = 2000;
+const int FALLOS_SIN_OBJETO = 5;           // medidas malas seguidas
+const int CRECE_ANCHO = 24, CRECE_ALTO = 8;
+const int SEPARACION_BIZCO = 50;
+const unsigned long INFORMAR_DISTANCIA_MS = 500;
+
+const uint8_t DISTANCIA_DIRECCION = 0x29;
+
+// Sensor de movimiento MPU-6050 del paso 13 (dirección 0x68)
+const uint8_t MOVIMIENTO_DIRECCION = 0x68;
+// Según cómo coloques el módulo, cambia un 1 por -1
+const int SIGNO_X = 1;                  // ojos a izquierda y derecha
+const int SIGNO_Y = 1;                  // ojos arriba y abajo
+const float GRAVEDAD = 9.81;
+const unsigned long LEER_MOVIMIENTO_MS = 20;
+const unsigned long INFORMAR_MOVIMIENTO_MS = 1000;
+const float MUEVE_MS2 = 1.2;            // cambio que ya es movimiento
+const float MUEVE_GIRO = 0.5;           // giro, en radianes por segundo
+const float SACUDIDA_MS2 = 6.0;         // tirón fuerte
+const int SACUDIDAS = 3;                // tirones para marearse
+const unsigned long VENTANA_SACUDIDA_MS = 800;
+const unsigned long MAREO_MS = 2000;
+const float GIRO_MAREO = 0.012;         // vueltas de los ojos
+const unsigned long REPOSO_MS = 1000;   // quieto antes de cogerlo
+const unsigned long COGER_MS = 200;     // tiempo que se observa
+const int MUESTRAS_COGER = 5;           // menos, es solo un golpe
+const unsigned long SORPRESA_MS = 1500;
+const float INCLINACION_MINIMA = 0.8;   // por debajo, no resbalan
+const float PUNTOS_POR_MS2 = 10.0;
+const int RESBALA_TOPE = 40;            // puntos como mucho
+
+// Micrófono INMP441 del paso 14
+const int BLOQUE = 160;                     // 10 ms de sonido
+const float FACTOR_PALMADA = 6.0;           // veces sobre el fondo
+const long PICO_MINIMO = 60000;             // de 8388607 posibles
+const unsigned long PALMADA_MAX_MS = 150;   // si dura más, es ruido
+const unsigned long DOBLE_MIN_MS = 150;     // antes, es un eco
+const unsigned long DOBLE_MAX_MS = 700;     // después, son dos sueltas
+const unsigned long OIDO_SORDO_MS = 300;    // tras su propio sonido
+const unsigned long MIRAR_LADOS_MS = 1500;
+const int MIRAR_LADOS_PUNTOS = 35;
+const unsigned long INFORMAR_SONIDO_MS = 500;
+
+// Ajustes que recuerda desde el paso 15
+const int NOMBRE_MAXIMO = 12;
+const char *NOMBRE_INICIAL = "Robot";
+const unsigned long GUARDAR_CARA_MS = 5000;   // tras el último cambio
+const unsigned long VER_NOMBRE_MS = 2000;
+
+// Batería del paso 17: divisor de 100 k y 47 k en el pin 1
+const int PIN_BATERIA = 1;
+const float DIVISOR = (100.0 + 47.0) / 47.0;
+const float CALIBRACION_BATERIA = 1.000;    // multímetro entre lo que marca
+const int MUESTRAS_BATERIA = 16;
+const unsigned long LEER_BATERIA_MS = 500;
+const unsigned long INFORMAR_BATERIA_MS = 5000;
+const float SIN_BATERIA_V = 3.0;            // menos: sin divisor o por USB
+const float BAJA_V = 6.8;                   // avisa
+const float RECUPERADA_V = 7.0;             // deja de avisar
+const unsigned long BAJA_MS = 2000;
+const unsigned long AVISO_BATERIA_MS = 60000;
+const float APAGAR_V = 6.4;                 // se duerme del todo
+const unsigned long APAGAR_MS = 5000;
+// Tabla orientativa de tensión y carga para una batería 2S
+const int PUNTOS_TABLA = 9;
+const float TABLA_V[PUNTOS_TABLA] = {6.4, 6.8, 7.0, 7.2, 7.4, 7.6, 7.9, 8.2, 8.4};
+const int TABLA_PC[PUNTOS_TABLA] = {0, 5, 12, 25, 40, 55, 75, 90, 100};
+
+// Velocidad de la pantalla. Si salen rayas o errores, bajar a 20000000
+const uint32_t VELOCIDAD_SPI = 40000000;
+
+// Medidas de los ojos, en puntos
+const int OJO_ANCHO = 68, OJO_ALTO = 92, OJO_RADIO = 30;
+const int OJO_ALTO_CERRADO = 4;
+const uint16_t OJO_COLOR = 0x7F9C;   // turquesa
+
+// Centro de la pantalla y distancia a cada ojo
+const int CENTRO_X = 160, CENTRO_Y = 120;
+const int SEPARACION = 60;
+
+// Zona de memoria donde se dibuja antes de enviarlo a la pantalla
+const int LIENZO_X = 40, LIENZO_Y = 70;
+const int LIENZO_ANCHO = 240, LIENZO_ALTO = 100;
+
+// Animación (tiempos en milisegundos)
+const unsigned long FOTOGRAMA_MS = 30;
+const unsigned long PARPADEO_MS = 200;
+const long PARPADEO_MIN = 2000, PARPADEO_MAX = 5000;
+const long MIRADA_MIN = 1000, MIRADA_MAX = 3000;
+const int MIRADA_TOPE = 22;              // puntos a cada lado
+const float SUAVIDAD = 0.25;             // parte del camino por fotograma
+
+// Las seis caras, en el orden de los números 1 a 6
+enum Cara { NORMAL, FELIZ, TRISTE, ENFADADO, SORPRESA, SUENO, TOTAL_CARAS };
+const char *NOMBRES[TOTAL_CARAS] = {
+  "normal", "feliz", "triste", "enfadado", "sorpresa", "sueño"
+};
+
+// El ojo de sorpresa es más grande y del todo redondo
+const int SORPRESA_ANCHO = 98, SORPRESA_ALTO = 98, SORPRESA_RADIO = 49;
+const int SORPRESA_TOPE = 10;            // mira menos, para caber
+
+Adafruit_ILI9341 tft(&SPI, PIN_DC, PIN_CS, -1);
+GFXcanvas16 lienzo(LIENZO_ANCHO, LIENZO_ALTO);
+BH1750 sensorLuz(LUZ_DIRECCION);
+I2SClass audio;
+Preferences ajustes;
+Adafruit_BME280 sensorClima;
+VL53L1X sensorDistancia;
+Adafruit_MPU6050 sensorMovimiento;
+QueueHandle_t colaSonidos = nullptr;    // peticiones para la tarea de audio
+
+int caraElegida = NORMAL;
+float miradaActual = 0;
+int miradaDestino = 0;
+unsigned long ultimoFotograma = 0;
+unsigned long proximaMirada = 0;
+unsigned long proximoParpadeo = 0;
+unsigned long inicioParpadeo = 0;
+bool parpadeando = false;
+
+bool botonPulsado = false;
+unsigned long cambioBoton = 0;
+unsigned long pulsaciones = 0;
+unsigned long inicioPulsacion = 0;
+bool pulsacionLarga = false;
+
+bool mostrandoInfo = false;        // hora y clima en pantalla
+unsigned long inicioInfo = 0;
+
+bool hayClima = false;             // true si el sensor responde
+float temperatura = NAN;
+float humedad = NAN;
+unsigned long ultimoClima = 0;
+bool temblorDerecha = false;
+
+bool hayDistancia = false;         // true si el sensor responde
+int distanciaMm = SIN_OBJETO_MM;
+int fallosDistancia = 0;
+bool asustado = false;
+float cercania = 0;                // 0 lejos, 1 muy cerca
+float separacionActual = SEPARACION;
+unsigned long ultimaDistancia = 0;
+bool hayMovimiento = false;        // true si el sensor responde
+float inclinaX = 0, inclinaY = 0;  // aceleración suavizada
+float resbalaX = 0, resbalaY = 0;  // lo que se desplazan los ojos
+int dibujoX = LIENZO_X, dibujoY = LIENZO_Y;   // dónde está el dibujo
+bool mareado = false;
+unsigned long inicioMareo = 0;
+bool sorprendido = false;          // lo acaban de coger
+unsigned long inicioSorpresa = 0;
+bool enTiron = false;
+int tirones = 0;
+unsigned long primerTiron = 0;
+bool observando = false;           // ¿lo cogen o es un golpe?
+unsigned long inicioObservado = 0;
+int muestrasMovidas = 0;
+float tironMaximo = 0;
+unsigned long ultimoMovimiento = 0;
+unsigned long ultimaLecturaMovimiento = 0;
+unsigned long ultimoInformeMovimiento = 0;
+volatile bool sonando = false;            // el altavoz está sonando
+volatile unsigned long finSonido = 0;
+bool hayOido = false;              // true si el audio ha arrancado
+float centroOido = 0;              // cero del micrófono
+float ruidoFondo = 0;              // media lenta de los picos
+uint32_t muestrasOidas = 0;        // reloj del micrófono
+bool enPico = false;
+unsigned long inicioPico = 0;
+long picoMaximo = 0;
+bool palmadaPendiente = false;
+unsigned long primeraPalmada = 0;
+bool mirandoLados = false;
+unsigned long inicioMirarLados = 0;
+long picoInforme = 0;
+unsigned long ultimoInformeSonido = 0;
+volatile int volumen = VOLUMEN_INICIAL;
+char nombre[NOMBRE_MAXIMO + 1] = "";
+int caraGuardada = NORMAL;         // la que está en la memoria
+unsigned long cambioCara = 0;
+bool mostrandoNombre = false;
+unsigned long inicioNombre = 0;
+char orden[40];                    // línea que llega del monitor
+int largoOrden = 0;
+int horaAvisada = -1;             // última hora en punto que ha sonado
+bool relojPedido = false;         // ya se ha pedido la hora por internet
+unsigned long ultimoIntentoWifi = 0;
+
+bool tocando = false;
+bool acariciado = false;          // tocando o recién soltado
+unsigned long finToque = 0;
+unsigned long caricias = 0;
+
+float voltiosBateria = 0;          // 0 si no hay lectura válida
+bool bateriaBaja = false;
+bool contandoBaja = false;
+bool contandoCritica = false;
+unsigned long inicioBaja = 0;
+unsigned long inicioCritica = 0;
+unsigned long ultimaBateria = 0;
+unsigned long ultimoAvisoBateria = 0;
+unsigned long ultimoInformeBateria = 0;
+
+bool hayLuz = false;              // true si el sensor responde
+bool dormido = false;
+bool dormidoPorOscuro = false;     // los dos motivos para dormir
+bool dormidoPorSolo = false;
+
+bool hayAlguien = false;
+unsigned long ultimaPresencia = 0;
+bool saludando = false;
+unsigned long inicioSaludo = 0;
+bool contandoOscuro = false;
+unsigned long inicioOscuro = 0;
+unsigned long ultimaLuz = 0;
+unsigned long ultimoInforme = 0;
+
+// Calcula una nota con la función seno y la envía por trozos
+void tocarNota(Nota nota) {
+  static int32_t datos[TROZO * 2];   // izquierdo y derecho
+  int total = MUESTRAS_POR_SEGUNDO * nota.ms / 1000;
+  float fase = 0;
+  float paso = 2.0f * PI * nota.hercios / MUESTRAS_POR_SEGUNDO;
+  int n = 0;
+  float amplitud = VOLUMEN_MAXIMO * volumen / 10;
+
+  for (int i = 0; i < total; i++) {
+    // Sube al empezar y baja al terminar, para que no haga clic
+    float suave = min(1.0f, min(i, total - 1 - i) / (float)RAMPA);
+    int32_t valor = sinf(fase) * suave * amplitud * 2147483647.0f;
+    fase += paso;
+    datos[n++] = valor;
+    datos[n++] = valor;
+    if (n == TROZO * 2 || i == total - 1) {
+      audio.write((const uint8_t *)datos, n * sizeof(int32_t));
+      n = 0;
+    }
+  }
+}
+
+void tocarSilencio() {
+  static const int32_t ceros[TROZO * 2] = {0};
+  for (int i = 0; i < SILENCIO_FINAL; i += TROZO) {
+    audio.write((const uint8_t *)ceros, sizeof(ceros));
+  }
+}
+
+// Tarea aparte: espera peticiones sin frenar la animación
+void tareaAudio(void *) {
+  int sonido;
+  for (;;) {
+    if (xQueueReceive(colaSonidos, &sonido, portMAX_DELAY) == pdTRUE) {
+      sonando = true;
+      tocarNota(MELODIAS[sonido][0]);
+      tocarNota(MELODIAS[sonido][1]);
+      tocarSilencio();
+      if (uxQueueMessagesWaiting(colaSonidos) == 0) {
+        finSonido = millis();
+        sonando = false;
+      }
+    }
+  }
+}
+
+// Pide un sonido y sigue sin esperar
+void sonar(int sonido) {
+  if (colaSonidos == nullptr) return;
+  if (xQueueSend(colaSonidos, &sonido, 0) == pdTRUE) sonando = true;
+}
+
+void iniciarAudio() {
+  audio.setPins(PIN_BCLK, PIN_LRC, PIN_DIN, PIN_SD);
+  // 32 bits por canal: el micrófono pide 64 ciclos de reloj por trama
+  if (!audio.begin(I2S_MODE_STD, MUESTRAS_POR_SEGUNDO,
+                   I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO)) {
+    Serial.println("El audio no arranca. Sigo sin sonido.");
+    return;
+  }
+  hayOido = true;
+  colaSonidos = xQueueCreate(4, sizeof(int));
+  if (colaSonidos == nullptr) return;
+  // Núcleo 0; el programa principal corre en el 1
+  xTaskCreatePinnedToCore(tareaAudio, "audio", 4096, nullptr, 1, nullptr, 0);
+}
+
+// Alto del ojo en este momento: baja hasta casi nada y vuelve a subir
+int altoParpadeo(unsigned long ahora) {
+  if (!parpadeando) return OJO_ALTO;
+  unsigned long t = ahora - inicioParpadeo;
+  if (t >= PARPADEO_MS) {
+    parpadeando = false;
+    proximoParpadeo = ahora + random(PARPADEO_MIN, PARPADEO_MAX + 1);
+    return OJO_ALTO;
+  }
+  float cierre = 1.0 - fabs(2.0 * t / PARPADEO_MS - 1.0);   // 0, 1, 0
+  return OJO_ALTO - (int)(cierre * (OJO_ALTO - OJO_ALTO_CERRADO));
+}
+
+// Dibuja el ojo y después tapa con negro lo que sobra
+void dibujarOjo(int centroX, int alto, int cara, bool izquierdo) {
+  int ancho = OJO_ANCHO, radio = OJO_RADIO;
+  if (cara == SORPRESA) {
+    ancho = SORPRESA_ANCHO;
+    radio = SORPRESA_RADIO;
+    alto = alto * SORPRESA_ALTO / OJO_ALTO;   // parpadea en proporción
+  } else {
+    // Cuanto más cerca, más grandes
+    ancho += cercania * CRECE_ANCHO;
+    alto += cercania * CRECE_ALTO * alto / OJO_ALTO;
+  }
+
+  // Coordenadas dentro del lienzo, no de la pantalla
+  int cx = centroX - LIENZO_X;
+  int x = cx - ancho / 2;
+  int y = CENTRO_Y - LIENZO_Y - alto / 2;
+  lienzo.fillRoundRect(x, y, ancho, alto, radio, OJO_COLOR);
+
+  int izq = x - 1, der = x + ancho, arriba = y - 1;
+  int bajada = y + alto * 45 / 100;           // punta de los triángulos
+
+  if (cara == FELIZ) {
+    // Círculo negro que tapa la parte de abajo
+    int r = ancho * 7 / 10;
+    lienzo.fillCircle(cx, y + alto * 6 / 10 + r, r, ILI9341_BLACK);
+  } else if (cara == TRISTE || cara == ENFADADO) {
+    // Triste tapa la esquina de fuera; enfadado, la de dentro
+    bool tapaIzquierda = (cara == TRISTE) ? izquierdo : !izquierdo;
+    int esquina = tapaIzquierda ? izq : der;
+    lienzo.fillTriangle(izq, arriba, der, arriba, esquina, bajada,
+                        ILI9341_BLACK);
+  } else if (cara == SUENO) {
+    lienzo.fillRect(izq, arriba, ancho + 2, alto / 2 + 1, ILI9341_BLACK);
+  }
+}
+
+// Ojos cerrados como dos líneas y una Z que sube entre ellos
+void dibujarDormido(unsigned long ahora) {
+  int y = CENTRO_Y - LIENZO_Y;
+  int izq = CENTRO_X - SEPARACION - LIENZO_X - OJO_ANCHO / 2;
+  int der = CENTRO_X + SEPARACION - LIENZO_X - OJO_ANCHO / 2;
+  lienzo.fillRect(izq, y, OJO_ANCHO, OJO_ALTO_CERRADO, OJO_COLOR);
+  lienzo.fillRect(der, y, OJO_ANCHO, OJO_ALTO_CERRADO, OJO_COLOR);
+
+  int subida = (ahora % Z_MS) * (LIENZO_ALTO - 24) / Z_MS;   // Z de 24 de alto
+  lienzo.setTextSize(3);
+  lienzo.setTextColor(OJO_COLOR);
+  lienzo.setCursor(CENTRO_X - LIENZO_X - 9, LIENZO_ALTO - 24 - subida);
+  lienzo.print("Z");
+}
+
+// Devuelve false mientras la placa no sepa qué hora es
+bool horaActual(struct tm &t) {
+  time_t segundos = time(nullptr);
+  localtime_r(&segundos, &t);
+  return t.tm_year >= 120;        // del año 2020 en adelante
+}
+
+// La hora en grande, con el formato 12:45
+void dibujarHora() {
+  char texto[6] = "--:--";
+  struct tm t;
+  if (horaActual(t)) strftime(texto, sizeof(texto), "%H:%M", &t);
+  lienzo.setTextSize(8);
+  lienzo.setTextColor(OJO_COLOR);
+  lienzo.setCursor(4, 18);
+  lienzo.print(texto);
+}
+
+// Temperatura arriba y humedad abajo
+void dibujarClima() {
+  char grados[12] = "--.- C";
+  char agua[8] = "-- %";
+  if (!isnan(temperatura)) snprintf(grados, sizeof(grados), "%.1f C", temperatura);
+  if (!isnan(humedad)) snprintf(agua, sizeof(agua), "%.0f %%", humedad);
+  lienzo.setTextSize(5);
+  lienzo.setTextColor(OJO_COLOR);
+  lienzo.setCursor((LIENZO_ANCHO - 30 * (int)strlen(grados)) / 2, 6);
+  lienzo.print(grados);
+  lienzo.setCursor((LIENZO_ANCHO - 30 * (int)strlen(agua)) / 2, 56);
+  lienzo.print(agua);
+}
+
+// Porcentaje orientativo, entre los puntos de la tabla
+int porcentajeBateria(float v) {
+  if (v <= TABLA_V[0]) return 0;
+  for (int i = 1; i < PUNTOS_TABLA; i++) {
+    if (v <= TABLA_V[i]) {
+      float parte = (v - TABLA_V[i - 1]) / (TABLA_V[i] - TABLA_V[i - 1]);
+      return TABLA_PC[i - 1] + parte * (TABLA_PC[i] - TABLA_PC[i - 1]);
+    }
+  }
+  return 100;
+}
+
+// La carga en grande; dos rayas si no hay lectura
+void dibujarBateria() {
+  char texto[6] = "-- %";
+  if (voltiosBateria > 0) {
+    snprintf(texto, sizeof(texto), "%d %%", porcentajeBateria(voltiosBateria));
+  }
+  lienzo.setTextSize(7);
+  lienzo.setTextColor(OJO_COLOR);
+  lienzo.setCursor((LIENZO_ANCHO - 42 * (int)strlen(texto)) / 2, 22);
+  lienzo.print(texto);
+}
+
+// Ojos redondos con la pupila dando vueltas
+void dibujarMareo(unsigned long ahora) {
+  float angulo = ahora * GIRO_MAREO;
+  int cy = CENTRO_Y - LIENZO_Y;
+  for (int lado = -1; lado <= 1; lado += 2) {
+    int cx = CENTRO_X + lado * SEPARACION - LIENZO_X;
+    lienzo.fillCircle(cx, cy, 42, OJO_COLOR);
+    lienzo.fillCircle(cx + cosf(angulo * lado) * 22,
+                      cy + sinf(angulo * lado) * 22, 14, ILI9341_BLACK);
+  }
+}
+
+// Envía el dibujo desplazado y borra lo que deja al descubierto
+void enviarLienzo() {
+  int x = LIENZO_X + (int)round(resbalaX);
+  int y = LIENZO_Y + (int)round(resbalaY);
+  if (x > dibujoX) {
+    tft.fillRect(dibujoX, dibujoY, x - dibujoX, LIENZO_ALTO, ILI9341_BLACK);
+  } else if (x < dibujoX) {
+    tft.fillRect(x + LIENZO_ANCHO, dibujoY, dibujoX - x, LIENZO_ALTO,
+                 ILI9341_BLACK);
+  }
+  if (y > dibujoY) {
+    tft.fillRect(dibujoX, dibujoY, LIENZO_ANCHO, y - dibujoY, ILI9341_BLACK);
+  } else if (y < dibujoY) {
+    tft.fillRect(dibujoX, y + LIENZO_ALTO, LIENZO_ANCHO, dibujoY - y,
+                 ILI9341_BLACK);
+  }
+  dibujoX = x;
+  dibujoY = y;
+  // Se envía todo de golpe: así no hay destellos
+  tft.drawRGBBitmap(x, y, lienzo.getBuffer(), LIENZO_ANCHO, LIENZO_ALTO);
+}
+
+// El nombre en el centro, con letra más pequeña si es largo
+void dibujarNombre() {
+  int largo = strlen(nombre);
+  int letra = (largo <= 10) ? 4 : 3;
+  lienzo.setTextSize(letra);
+  lienzo.setTextColor(OJO_COLOR);
+  lienzo.setCursor((LIENZO_ANCHO - 6 * letra * largo) / 2,
+                   (LIENZO_ALTO - 8 * letra) / 2);
+  lienzo.print(nombre);
+}
+
+void dibujarCara(unsigned long ahora) {
+  int alto = altoParpadeo(ahora);
+  int cara = caraElegida;
+  if (temperatura > CALOR_C) cara = TRISTE;   // agobio
+  if (bateriaBaja) cara = TRISTE;             // pide carga
+  if (saludando) {
+    if (ahora - inicioSaludo < SALUDO_FELIZ_MS) cara = FELIZ;
+    else saludando = false;
+  }
+  if (acariciado) {               // la caricia manda sobre la cara elegida
+    cara = FELIZ;
+    alto = min(alto, OJO_ALTO_GUSTO);
+  }
+  if (asustado) cara = SORPRESA;              // demasiado cerca
+  if (sorprendido) {
+    if (ahora - inicioSorpresa < SORPRESA_MS) cara = SORPRESA;
+    else sorprendido = false;
+  }
+  if (mareado && ahora - inicioMareo >= MAREO_MS) mareado = false;
+  if (mirandoLados) {
+    if (ahora - inicioMirarLados < MIRAR_LADOS_MS) cara = SORPRESA;
+    else mirandoLados = false;
+  }
+  // Con algo delante, deja de mirar a los lados
+  int mirada = round(miradaActual * (1 - cercania));
+  int separacion = (cara == SORPRESA) ? SEPARACION : round(separacionActual);
+  if (cara == SORPRESA) mirada = constrain(mirada, -SORPRESA_TOPE, SORPRESA_TOPE);
+
+  if (temperatura < FRIO_C) {                 // tirita
+    temblorDerecha = !temblorDerecha;
+    mirada += temblorDerecha ? TEMBLOR : -TEMBLOR;
+  }
+
+  lienzo.fillScreen(ILI9341_BLACK);
+  if (mostrandoNombre && ahora - inicioNombre >= VER_NOMBRE_MS) {
+    mostrandoNombre = false;
+  }
+  if (mostrandoNombre) {
+    dibujarNombre();
+  } else if (mostrandoInfo) {
+    // Se turnan: hora, clima y carga de la batería
+    int pantalla = (ahora - inicioInfo) / INFO_MS % 3;
+    if (pantalla == 0) dibujarHora();
+    else if (pantalla == 1) dibujarClima();
+    else dibujarBateria();
+  } else if (dormido) {
+    dibujarDormido(ahora);
+  } else if (mareado) {
+    dibujarMareo(ahora);
+  } else {
+    dibujarOjo(CENTRO_X - separacion + mirada, alto, cara, true);
+    dibujarOjo(CENTRO_X + separacion + mirada, alto, cara, false);
+  }
+
+  enviarLienzo();
+}
+
+void ponerCara(int cara) {
+  caraElegida = cara;
+  cambioCara = millis();
+  Serial.print("Cara: ");
+  Serial.println(NOMBRES[cara]);
+}
+
+// Lee la memoria al arrancar
+void cargarAjustes() {
+  ajustes.begin("robot", false);
+  int cara = ajustes.isKey("cara") ? ajustes.getUChar("cara") : NORMAL;
+  if (cara >= 0 && cara < TOTAL_CARAS) caraElegida = caraGuardada = cara;
+  if (ajustes.isKey("volumen")) {
+    volumen = min((int)ajustes.getUChar("volumen"), 10);
+  }
+  strlcpy(nombre, NOMBRE_INICIAL, sizeof(nombre));
+  if (ajustes.isKey("nombre")) {
+    ajustes.getString("nombre", nombre, sizeof(nombre));
+  }
+}
+
+void verAjustes() {
+  Serial.printf("Nombre: %s  Volumen: %d  Cara: %s\n",
+                nombre, (int)volumen, NOMBRES[caraElegida]);
+}
+
+// Solo letras, números y signos sin tildes, y doce como mucho
+void cambiarNombre(const char *texto) {
+  char nuevo[NOMBRE_MAXIMO + 1];
+  int n = 0;
+  while (*texto == ' ') texto++;
+  for (; *texto != '\0' && n < NOMBRE_MAXIMO; texto++) {
+    if (*texto >= 32 && *texto <= 126) nuevo[n++] = *texto;
+  }
+  while (n > 0 && nuevo[n - 1] == ' ') n--;
+  nuevo[n] = '\0';
+  if (n == 0 || strcmp(nuevo, nombre) == 0) return;   // nada que guardar
+  strlcpy(nombre, nuevo, sizeof(nombre));
+  ajustes.putString("nombre", nombre);
+  Serial.println("Nombre guardado");
+}
+
+void cambiarVolumen(const char *texto) {
+  char *fin;
+  long valor = strtol(texto, &fin, 10);
+  if (fin == texto || *fin != '\0' || valor < 0 || valor > 10) {
+    Serial.println("El volumen va de 0 a 10");
+    return;
+  }
+  if (valor == volumen) return;                        // nada que guardar
+  volumen = valor;
+  ajustes.putUChar("volumen", valor);
+  Serial.println("Volumen guardado");
+  sonar(BOTON);
+}
+
+// ¿Contesta alguien en esta dirección?
+bool responde(uint8_t direccion) {
+  Wire.beginTransmission(direccion);
+  return Wire.endTransmission() == 0;
+}
+
+// Orden "prueba": repasa lo soldado sin mover nada
+void probarTodo() {
+  Serial.println("--- Prueba ---");
+  for (uint8_t d = 0x08; d < 0x78; d++) {
+    if (!responde(d)) continue;
+    Serial.printf("Responde la dirección 0x%02X\n", d);
+  }
+  Serial.printf("Luz BH1750: %s\n", responde(LUZ_DIRECCION) ? "OK" : "FALTA");
+  bool clima = responde(CLIMA_DIRECCION) || responde(CLIMA_DIRECCION_2);
+  Serial.printf("Clima BME280: %s\n", clima ? "OK" : "FALTA");
+  Serial.printf("Distancia VL53L1X: %s\n",
+                responde(DISTANCIA_DIRECCION) ? "OK" : "FALTA");
+  Serial.printf("Movimiento MPU-6050: %s\n",
+                responde(MOVIMIENTO_DIRECCION) ? "OK" : "FALTA");
+  Serial.printf("Radar: %s\n",
+                digitalRead(PIN_RADAR) ? "hay alguien" : "no ve a nadie");
+  Serial.printf("Botón: %s\n",
+                digitalRead(PIN_BOTON) == LOW ? "pulsado" : "suelto");
+  Serial.printf("Táctil: %s\n",
+                digitalRead(PIN_TACTIL) ? "tocado" : "sin tocar");
+  if (voltiosBateria > 0) {
+    Serial.printf("Batería: %.2f V\n", voltiosBateria);
+  } else {
+    Serial.println("Batería: sin lectura");
+  }
+  Serial.println("--- Fin ---");
+}
+
+void ejecutarOrden(const char *texto) {
+  if (strcmp(texto, "prueba") == 0) {
+    probarTodo();
+    return;
+  }
+  if (strlen(texto) == 1 && texto[0] >= '1' && texto[0] <= '6') {
+    ponerCara(texto[0] - '1');
+    return;
+  }
+  if (strncmp(texto, "nombre ", 7) == 0) cambiarNombre(texto + 7);
+  else if (strncmp(texto, "volumen ", 8) == 0) cambiarVolumen(texto + 8);
+  else if (strcmp(texto, "ver") != 0) {
+    Serial.println("Órdenes: nombre, volumen, ver, prueba, o del 1 al 6");
+    return;
+  }
+  verAjustes();
+}
+
+// Junta letras hasta el fin de línea, sin esperar
+void leerOrdenes() {
+  while (Serial.available() > 0) {
+    char tecla = Serial.read();
+    if (tecla == '\n' || tecla == '\r') {
+      if (largoOrden == 0) continue;
+      orden[largoOrden] = '\0';
+      largoOrden = 0;
+      ejecutarOrden(orden);
+    } else if (largoOrden < (int)sizeof(orden) - 1) {
+      orden[largoOrden++] = tecla;
+    }
+  }
+}
+
+// La cara se guarda cuando lleva un rato sin cambiar
+void guardarCara() {
+  if (caraElegida == caraGuardada) return;
+  if (millis() - cambioCara < GUARDAR_CARA_MS) return;
+  caraGuardada = caraElegida;
+  ajustes.putUChar("cara", caraGuardada);
+  Serial.println("Cara guardada");
+}
+
+// Antirrebote: tras un cambio, se ignora el botón durante un momento.
+// La pulsación corta cambia de cara al soltar; la larga enseña la hora,
+// la temperatura con la humedad y la carga de la batería.
+void leerBoton() {
+  unsigned long ahora = millis();
+  if (ahora - cambioBoton >= REBOTE_MS) {
+    bool pulsado = (digitalRead(PIN_BOTON) == LOW);   // pulsado = cero
+    if (pulsado != botonPulsado) {
+      botonPulsado = pulsado;
+      cambioBoton = ahora;
+      if (pulsado) {
+        inicioPulsacion = ahora;
+        pulsacionLarga = false;
+      } else if (!pulsacionLarga) {
+        pulsaciones++;
+        sonar(BOTON);
+        Serial.print("Pulsación ");
+        Serial.println(pulsaciones);
+        ponerCara((caraElegida + 1) % TOTAL_CARAS);
+      }
+    }
+  }
+  if (botonPulsado && !pulsacionLarga && ahora - inicioPulsacion >= LARGA_MS) {
+    pulsacionLarga = true;
+    mostrandoInfo = true;
+    inicioInfo = ahora;
+    sonar(BOTON);
+  }
+  // Al soltar, termina cuando se hayan visto las tres pantallas
+  if (mostrandoInfo && !botonPulsado && ahora - inicioInfo >= 3 * INFO_MS) {
+    mostrandoInfo = false;
+  }
+}
+
+// La conexión va por su cuenta: aquí solo se mira cómo va
+void leerWifi() {
+  unsigned long ahora = millis();
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!relojPedido) {
+      relojPedido = true;
+      configTzTime(ZONA, "pool.ntp.org", "time.google.com");
+      Serial.println("Wifi conectado. Pido la hora.");
+    }
+  } else if (ahora - ultimoIntentoWifi >= REINTENTO_WIFI_MS) {
+    ultimoIntentoWifi = ahora;
+    Serial.println("Sin wifi. Lo vuelvo a intentar.");
+    WiFi.disconnect();
+    WiFi.begin(WIFI_NOMBRE, WIFI_CLAVE);
+  }
+}
+
+// Dos tonos al empezar cada hora, salvo si está dormido
+void vigilarEnPunto() {
+  struct tm t;
+  if (!horaActual(t)) return;
+  if (t.tm_min == 0 && t.tm_hour != horaAvisada && !dormido) {
+    horaAvisada = t.tm_hour;
+    sonar(EN_PUNTO);
+  }
+}
+
+// Duerme si hay algún motivo y despierta cuando no queda ninguno
+void actualizarSueno() {
+  bool debeDormir = dormidoPorOscuro || dormidoPorSolo;
+  if (debeDormir == dormido) return;
+  dormido = debeDormir;
+  sonar(dormido ? DORMIR : DESPERTAR);
+  Serial.println(dormido ? "A dormir" : "Despierto");
+}
+
+// Alguien lo mueve o lo llama: se despierta
+void despertarPorAlguien() {
+  ultimaPresencia = millis();
+  contandoOscuro = false;
+  dormidoPorOscuro = false;
+  dormidoPorSolo = false;
+  actualizarSueno();
+}
+
+void unaPalmada() {
+  Serial.println("Una palmada");
+  if (dormido) return;
+  mirandoLados = true;
+  inicioMirarLados = millis();
+}
+
+void dosPalmadas() {
+  Serial.println("Dos palmadas");
+  if (dormido) {
+    despertarPorAlguien();
+  } else {
+    ultimaPresencia = millis();
+    sonar(BOTON);
+    ponerCara((caraElegida + 1) % TOTAL_CARAS);
+  }
+}
+
+void anotarPalmada(unsigned long momento) {
+  unsigned long hueco = momento - primeraPalmada;
+  if (palmadaPendiente && hueco < DOBLE_MIN_MS) return;   // eco
+  if (palmadaPendiente && hueco <= DOBLE_MAX_MS) {
+    palmadaPendiente = false;
+    dosPalmadas();
+    return;
+  }
+  if (palmadaPendiente) unaPalmada();
+  palmadaPendiente = true;
+  primeraPalmada = momento;
+}
+
+// Solo mira cuánto de fuerte suena. No guarda nada
+void analizarBloque(const int32_t *crudo, int tramas) {
+  long pico = 0;
+  for (int i = 0; i < tramas; i++) {
+    // Canal izquierdo; los 24 bits útiles van en la parte alta
+    int32_t muestra = crudo[2 * i] >> 8;
+    centroOido += (muestra - centroOido) * 0.001f;
+    pico = max(pico, labs(muestra - (long)centroOido));
+  }
+  muestrasOidas += tramas;
+  unsigned long momento = muestrasOidas / (MUESTRAS_POR_SEGUNDO / 1000);
+  picoInforme = max(picoInforme, pico);
+
+  if (!enPico) {
+    if (pico > PICO_MINIMO && pico > ruidoFondo * FACTOR_PALMADA) {
+      enPico = true;
+      inicioPico = momento;
+      picoMaximo = pico;
+    } else {
+      ruidoFondo += (pico - ruidoFondo) * 0.02f;
+    }
+  } else {
+    picoMaximo = max(picoMaximo, pico);
+    if (pico < picoMaximo / 4) {                        // ya ha caído
+      enPico = false;
+      if (momento - inicioPico <= PALMADA_MAX_MS) anotarPalmada(inicioPico);
+    } else if (momento - inicioPico > PALMADA_MAX_MS) {  // ruido largo
+      enPico = false;
+      ruidoFondo = pico;
+    }
+  }
+
+  if (palmadaPendiente && !enPico && momento - primeraPalmada > DOBLE_MAX_MS) {
+    palmadaPendiente = false;
+    unaPalmada();
+  }
+}
+
+// Recoge lo que ya ha llegado, sin esperar
+void leerMicrofono() {
+  if (!hayOido) return;
+  static int32_t crudo[BLOQUE * 2];    // izquierdo y derecho
+  for (int vuelta = 0; vuelta < 20; vuelta++) {
+    size_t leidos = 0;
+    i2s_channel_read(audio.rxChan(), crudo, sizeof(crudo), &leidos, 0);
+    if (leidos == 0) break;
+    if (sonando || millis() - finSonido < OIDO_SORDO_MS) {
+      enPico = false;                  // no se oye a sí mismo
+      palmadaPendiente = false;
+      continue;
+    }
+    analizarBloque(crudo, leidos / (2 * sizeof(int32_t)));
+  }
+
+  unsigned long ahora = millis();
+  if (ahora - ultimoInformeSonido >= INFORMAR_SONIDO_MS) {
+    ultimoInformeSonido = ahora;
+    Serial.printf("Sonido: pico %ld  fondo %ld\n", picoInforme, (long)ruidoFondo);
+    picoInforme = 0;
+  }
+}
+
+// Distingue reposo, golpe, cogerlo y agitarlo
+void leerMovimiento() {
+  if (!hayMovimiento) return;
+  unsigned long ahora = millis();
+  if (ahora - ultimaLecturaMovimiento < LEER_MOVIMIENTO_MS) return;
+  ultimaLecturaMovimiento = ahora;
+
+  sensors_event_t a, g, t;
+  sensorMovimiento.getEvent(&a, &g, &t);
+  float x = a.acceleration.x, y = a.acceleration.y, z = a.acceleration.z;
+  inclinaX += (x - inclinaX) * 0.1;
+  inclinaY += (y - inclinaY) * 0.1;
+
+  // Quieto, solo se mide la gravedad
+  float fuerza = fabs(sqrtf(x * x + y * y + z * z) - GRAVEDAD);
+  float giro = sqrtf(g.gyro.x * g.gyro.x + g.gyro.y * g.gyro.y
+                     + g.gyro.z * g.gyro.z);
+
+  bool tiron = fuerza > SACUDIDA_MS2;
+  if (tiron && !enTiron) {
+    if (ahora - primerTiron > VENTANA_SACUDIDA_MS) {
+      primerTiron = ahora;
+      tirones = 0;
+    }
+    if (++tirones >= SACUDIDAS && !mareado) {
+      despertarPorAlguien();
+      mareado = true;
+      inicioMareo = ahora;
+      sorprendido = false;
+      observando = false;
+      sonar(MAREO);
+      Serial.println("¡Qué mareo!");
+    }
+  }
+  enTiron = tiron;
+
+  if (fuerza > MUEVE_MS2 || giro > MUEVE_GIRO) {
+    if (!observando && !mareado && ahora - ultimoMovimiento >= REPOSO_MS) {
+      observando = true;
+      inicioObservado = ahora;
+      muestrasMovidas = 0;
+      tironMaximo = 0;
+    }
+    ultimoMovimiento = ahora;
+    if (observando) {
+      muestrasMovidas++;
+      tironMaximo = max(tironMaximo, fuerza);
+    }
+  }
+  if (observando && ahora - inicioObservado >= COGER_MS) {
+    observando = false;
+    if (muestrasMovidas >= MUESTRAS_COGER) {
+      despertarPorAlguien();
+      sorprendido = true;
+      inicioSorpresa = ahora;
+      Serial.println("¡Me cogen!");
+    } else if (tironMaximo > SACUDIDA_MS2) {
+      Serial.println("Golpe");
+    }
+  }
+
+  if (ahora - ultimoInformeMovimiento >= INFORMAR_MOVIMIENTO_MS) {
+    ultimoInformeMovimiento = ahora;
+    Serial.printf("Aceleración X %.1f  Y %.1f  Z %.1f\n", x, y, z);
+  }
+}
+
+// Puntos que resbalan los ojos según la inclinación
+float resbalar(float aceleracion) {
+  if (fabs(aceleracion) < INCLINACION_MINIMA) return 0;
+  return constrain(aceleracion * PUNTOS_POR_MS2,
+                   (float)-RESBALA_TOPE, (float)RESBALA_TOPE);
+}
+
+void leerRadar() {
+  unsigned long ahora = millis();
+  bool detecta = (digitalRead(PIN_RADAR) == HIGH);
+
+  if (detecta) {
+    bool vuelve = !hayAlguien && ahora - ultimaPresencia > SALUDAR_TRAS_MS;
+    dormidoPorSolo = false;
+    if (vuelve && !dormidoPorOscuro) {
+      dormido = false;            // despierta con el saludo
+      saludando = true;
+      inicioSaludo = ahora;
+      sonar(SALUDO);
+      Serial.println("¡Hola!");
+    }
+    actualizarSueno();
+    ultimaPresencia = ahora;
+  } else if (!dormidoPorSolo && ahora - ultimaPresencia >= DORMIR_SIN_NADIE_MS) {
+    dormidoPorSolo = true;
+    actualizarSueno();
+  }
+  hayAlguien = detecta;
+}
+
+void leerTactil() {
+  unsigned long ahora = millis();
+  if (ahora < CALIBRADO_MS) return;
+
+  bool toque = (digitalRead(PIN_TACTIL) == HIGH);
+  if (toque && !tocando) {
+    caricias++;
+    Serial.print("Caricia ");
+    Serial.println(caricias);
+    acariciado = true;
+    contandoOscuro = false;
+    ultimaPresencia = ahora;    // quien acaricia está ahí
+    if (dormido) {
+      dormidoPorOscuro = false;
+      dormidoPorSolo = false;
+      actualizarSueno();        // con su propio sonido
+    } else {
+      sonar(CARICIA);
+    }
+  }
+  if (!toque && tocando) finToque = ahora;
+  tocando = toque;
+
+  if (acariciado && !tocando && ahora - finToque >= GUSTO_MS) {
+    acariciado = false;           // vuelve la cara anterior
+  }
+}
+
+void leerLuz() {
+  if (!hayLuz) return;
+  unsigned long ahora = millis();
+  if (ahora - ultimaLuz < LEER_LUZ_MS) return;
+  ultimaLuz = ahora;
+
+  float lux = sensorLuz.readLightLevel();
+  if (lux < 0) return;            // lectura fallida
+
+  if (ahora - ultimoInforme >= INFORMAR_LUZ_MS) {
+    ultimoInforme = ahora;
+    Serial.print("Luz: ");
+    Serial.print(lux);
+    Serial.println(" lux");
+  }
+
+  // Una caricia lo despierta y reinicia la cuenta
+  if (acariciado) {
+    contandoOscuro = false;
+    return;
+  }
+
+  if (lux < LUX_DORMIR) {
+    if (!contandoOscuro) {
+      contandoOscuro = true;
+      inicioOscuro = ahora;
+    }
+    if (!dormidoPorOscuro && ahora - inicioOscuro >= OSCURO_MS) {
+      dormidoPorOscuro = true;
+      actualizarSueno();
+    }
+  } else {
+    contandoOscuro = false;
+    if (dormidoPorOscuro && lux > LUX_DESPERTAR) {
+      dormidoPorOscuro = false;
+      actualizarSueno();
+    }
+  }
+}
+
+void medirClima() {
+  temperatura = sensorClima.readTemperature();
+  humedad = sensorClima.readHumidity();
+  Serial.print("Temperatura: ");
+  Serial.print(temperatura, 1);
+  Serial.print(" C  Humedad: ");
+  Serial.print(humedad, 0);
+  Serial.println(" %");
+}
+
+void leerClima() {
+  if (!hayClima) return;
+  unsigned long ahora = millis();
+  if (ahora - ultimoClima < LEER_CLIMA_MS) return;
+  ultimoClima = ahora;
+  medirClima();
+}
+
+// Solo lee cuando hay una medida lista, así no espera
+void leerDistancia() {
+  if (!hayDistancia || !sensorDistancia.dataReady()) return;
+  sensorDistancia.read(false);
+
+  if (sensorDistancia.ranging_data.range_status == VL53L1X::RangeValid) {
+    distanciaMm = sensorDistancia.ranging_data.range_mm;
+    fallosDistancia = 0;
+  } else if (++fallosDistancia >= FALLOS_SIN_OBJETO) {
+    distanciaMm = SIN_OBJETO_MM;
+  }
+
+  if (!asustado && distanciaMm < SUSTO_MM && !dormido) {
+    asustado = true;
+    sonar(SUSTO);
+  } else if (asustado && (distanciaMm > FIN_SUSTO_MM || dormido)) {
+    asustado = false;
+  }
+
+  unsigned long ahora = millis();
+  if (ahora - ultimaDistancia >= INFORMAR_DISTANCIA_MS) {
+    ultimaDistancia = ahora;
+    if (distanciaMm == SIN_OBJETO_MM) {
+      Serial.println("Distancia: nada a la vista");
+    } else {
+      Serial.print("Distancia: ");
+      Serial.print(distanciaMm / 10.0, 1);
+      Serial.println(" cm");
+    }
+  }
+}
+
+// Acerca poco a poco el tamaño de los ojos a lo que toca
+void suavizarOjos() {
+  float objetivo = (LEJOS_MM - distanciaMm) / (float)(LEJOS_MM - SUSTO_MM);
+  objetivo = constrain(objetivo, 0.0f, 1.0f);
+  cercania += (objetivo - cercania) * SUAVIDAD;
+  int separacion = (distanciaMm < BIZCO_MM) ? SEPARACION_BIZCO : SEPARACION;
+  separacionActual += (separacion - separacionActual) * SUAVIDAD;
+}
+
+void animar() {
+  unsigned long ahora = millis();
+  if (ahora - ultimoFotograma < FOTOGRAMA_MS) return;
+  ultimoFotograma = ahora;
+
+  if ((long)(ahora - proximaMirada) >= 0) {
+    miradaDestino = random(-MIRADA_TOPE, MIRADA_TOPE + 1);
+    proximaMirada = ahora + random(MIRADA_MIN, MIRADA_MAX + 1);
+  }
+  miradaActual += (miradaDestino - miradaActual) * SUAVIDAD;
+  suavizarOjos();
+
+  // Los ojos van hacia el lado que queda más bajo
+  float haciaX = 0, haciaY = 0;
+  if (!dormido && !mostrandoInfo && !mostrandoNombre) {
+    haciaX = resbalar(-inclinaX * SIGNO_X);
+    haciaY = resbalar(inclinaY * SIGNO_Y);
+    if (mirandoLados) {       // primero a un lado y luego al otro
+      bool primero = ahora - inicioMirarLados < MIRAR_LADOS_MS / 2;
+      haciaX = primero ? -MIRAR_LADOS_PUNTOS : MIRAR_LADOS_PUNTOS;
+    }
+  }
+  resbalaX += (haciaX - resbalaX) * SUAVIDAD;
+  resbalaY += (haciaY - resbalaY) * SUAVIDAD;
+
+  if (!parpadeando && (long)(ahora - proximoParpadeo) >= 0) {
+    parpadeando = true;
+    inicioParpadeo = ahora;
+  }
+
+  dibujarCara(ahora);
+}
+
+// Apaga la placa. Ojo: el resto sigue conectado a la batería
+void apagarPorBateria() {
+  Serial.println("Batería agotada. Me apago: apaga el interruptor.");
+  Serial.flush();
+  WiFi.disconnect(true);
+  tft.fillScreen(ILI9341_BLACK);
+  esp_deep_sleep_start();       // solo vuelve con RESET o al encender
+}
+
+void leerBateria() {
+  unsigned long ahora = millis();
+  if (ahora - ultimaBateria < LEER_BATERIA_MS) return;
+  ultimaBateria = ahora;
+
+  uint32_t suma = 0;
+  for (int i = 0; i < MUESTRAS_BATERIA; i++) {
+    suma += analogReadMilliVolts(PIN_BATERIA);
+  }
+  float v = suma / (float)MUESTRAS_BATERIA / 1000.0 * DIVISOR
+            * CALIBRACION_BATERIA;
+
+  if (v < SIN_BATERIA_V) {      // no hay nada que vigilar
+    voltiosBateria = 0;
+    bateriaBaja = contandoBaja = contandoCritica = false;
+    return;
+  }
+  voltiosBateria = v;
+
+  if (ahora - ultimoInformeBateria >= INFORMAR_BATERIA_MS) {
+    ultimoInformeBateria = ahora;
+    Serial.printf("Batería: %.2f V  %d %%\n", v, porcentajeBateria(v));
+  }
+
+  if (v <= APAGAR_V) {
+    if (!contandoCritica) {
+      contandoCritica = true;
+      inicioCritica = ahora;
+    } else if (ahora - inicioCritica >= APAGAR_MS) {
+      apagarPorBateria();
+    }
+  } else {
+    contandoCritica = false;
+  }
+
+  if (v <= BAJA_V) {
+    if (!contandoBaja) {
+      contandoBaja = true;
+      inicioBaja = ahora;
+    }
+    bool toca = !bateriaBaja ? ahora - inicioBaja >= BAJA_MS
+                             : ahora - ultimoAvisoBateria >= AVISO_BATERIA_MS;
+    if (toca) {
+      bateriaBaja = true;
+      ultimoAvisoBateria = ahora;
+      sonar(AVISO_BATERIA);
+      Serial.println("Batería baja");
+    }
+  } else {
+    contandoBaja = false;
+    if (v > RECUPERADA_V) bateriaBaja = false;
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIN_BOTON, INPUT_PULLUP);   // resistencia interna: en alto
+  pinMode(PIN_TACTIL, INPUT_PULLDOWN);  // sin sensor, se lee cero
+  pinMode(PIN_RADAR, INPUT_PULLDOWN);   // sin radar, no hay nadie
+
+  SPI.begin(PIN_SCK, -1, PIN_MOSI, PIN_CS);
+  tft.begin(VELOCIDAD_SPI);
+  tft.setRotation(1);    // horizontal: 320 x 240
+  tft.fillScreen(ILI9341_BLACK);
+
+  Wire.begin(PIN_SDA, PIN_SCL);
+  hayLuz = sensorLuz.begin(BH1750::CONTINUOUS_HIGH_RES_MODE,
+                           LUZ_DIRECCION, &Wire);
+  if (!hayLuz) {
+    Serial.println("No encuentro el sensor de luz. Sigo sin él.");
+  }
+
+  // Prueba las dos direcciones posibles
+  hayClima = sensorClima.begin(CLIMA_DIRECCION, &Wire)
+             || sensorClima.begin(CLIMA_DIRECCION_2, &Wire);
+  if (hayClima) medirClima();
+  else Serial.println("No encuentro el sensor BME280. Sigo sin él.");
+
+  sensorDistancia.setTimeout(500);
+  hayDistancia = sensorDistancia.init();
+  if (hayDistancia) {
+    sensorDistancia.setDistanceMode(VL53L1X::Short);   // hasta 1,3 m
+    sensorDistancia.setMeasurementTimingBudget(MEDIR_MS * 1000);
+    sensorDistancia.startContinuous(MEDIR_MS);
+  } else {
+    Serial.println("No encuentro el sensor de distancia. Sigo sin él.");
+  }
+
+  hayMovimiento = sensorMovimiento.begin(MOVIMIENTO_DIRECCION, &Wire);
+  if (hayMovimiento) {
+    sensorMovimiento.setAccelerometerRange(MPU6050_RANGE_8_G);
+    sensorMovimiento.setGyroRange(MPU6050_RANGE_500_DEG);
+    sensorMovimiento.setFilterBandwidth(MPU6050_BAND_44_HZ);
+  } else {
+    Serial.println("No encuentro el sensor de movimiento. Sigo sin él.");
+  }
+
+  if (lienzo.getBuffer() == nullptr) {
+    Serial.println("Sin memoria para el dibujo");
+  }
+
+  proximoParpadeo = millis() + random(PARPADEO_MIN, PARPADEO_MAX + 1);
+  Serial.println("Escribe: nombre Pepe, volumen 6, ver, prueba, o del 1 al 6");
+
+  lienzo.setTextWrap(false);
+
+  setenv("TZ", ZONA, 1);
+  tzset();
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_NOMBRE, WIFI_CLAVE);   // no espera a que conecte
+
+  cargarAjustes();
+  verAjustes();
+  iniciarAudio();
+  sonar(SALUDO);
+  mostrandoNombre = true;
+  inicioNombre = millis();
+}
+
+void loop() {
+  leerOrdenes();
+  guardarCara();
+  leerBoton();
+  leerTactil();
+  leerRadar();
+  leerLuz();
+  leerClima();
+  leerDistancia();
+  leerMovimiento();
+  leerMicrofono();
+  leerWifi();
+  leerBateria();
+  vigilarEnPunto();
+  animar();
+}
