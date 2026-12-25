@@ -1,0 +1,67 @@
+# Protocolo entre el ESP32 y la Raspberry Pi (paso 31)
+
+Va por el segundo puerto USB de la ESP32 (USB nativo, pines 19 y 20), que en la Pi aparece como un puerto serie. El monitor de depuración sigue en el puerto UART.
+
+## Trama
+
+| Campo | Bytes | Contenido |
+|---|---|---|
+| Cabecera | 2 | `0xA5 0x5A` |
+| Tipo | 1 | Una letra |
+| Longitud | 2 | De los datos, little endian, 1024 como mucho |
+| Datos | 0 a 1024 | Según el tipo |
+| CRC | 2 | CRC-16/CCITT-FALSE de tipo, longitud y datos, little endian |
+
+CRC: polinomio `0x1021`, valor inicial `0xFFFF`, sin invertir. El de `123456789` es `0x29B1`.
+
+**Errores:** si la cabecera, la longitud o el CRC no valen, se descarta **un byte** y se vuelve a buscar. Una trama a medias que no avanza en 100 ms se abandona igual.
+
+## Tipos
+
+| Tipo | Sentido | Datos |
+|---|---|---|
+| `T` | ESP32 a Pi | Telemetría JSON, 10 veces por segundo |
+| `C` | Pi a ESP32 | Orden JSON |
+| `R` | ESP32 a Pi | Respuesta JSON: `{"id":1,"ok":false,"msg":"..."}` |
+| `L` | Pi a ESP32 | Latido, cada 200 ms, sin datos |
+| `A` | ESP32 a Pi | Audio del micrófono, PCM 16 bits, 16 kHz, mono. **Reservado para el paso 36: aún no se envía** |
+| `S` | Pi a ESP32 | Audio para el altavoz, mismo formato. **Reservado para el paso 37: ahora responde con un error** |
+
+## Telemetría
+
+```json
+{"bat":7.52,"pc":62,"dist":{"izq":2000,"der":430,"bajo":2000},
+ "suelo":{"ok":true,"falta":0},"base":false,"mov":"quieto",
+ "estado":"Listo","enc":[0,0],"rumbo":0.0,"info":0}
+```
+
+- `bat` en voltios (0: sin lectura), `pc` en tanto por ciento, distancias en milímetros.
+- `suelo.falta`: un bit por sensor que no ve suelo (1 izquierdo, 2 centro, 4 derecho).
+- `mov`: `quieto` o `marcha`. `enc`: cuentas de los dos motores. `rumbo`: grados, positivo a la derecha.
+- `info`: cambia cada vez que se mantiene el botón. La Pi contesta con su temperatura.
+
+## Órdenes (lista cerrada)
+
+Todas llevan `"id"` (número) y `"o"`.
+
+| `o` | Campos | Límites |
+|---|---|---|
+| `cara` | `v`: normal, feliz, triste, enfadado, sorpresa, sueño | |
+| `gesto` | `v`: saludo, si, no, baile, susto | |
+| `cabeza` | `giro`, `inclina` (uno o los dos) | -60 a 60 y -20 a 20 grados |
+| `brazos` | `izq`, `der` | 0 a 120 grados |
+| `marcha` | `v`, `w` | `v` 0 a 150 mm/s (sin marcha atrás); `w` -70 a 70 grados/s |
+| `girar` | `grados` | -360 a 360, positivo a la derecha |
+| `avanzar` | `cm` | más de 0 y hasta 100 |
+| `parar` | | |
+| `casa` | | |
+| `volumen` | `n` | 0 a 10 |
+| `texto` | `s` | 20 caracteres sin tildes |
+
+Una orden fuera de la lista o de los límites no se cumple y la respuesta dice por qué.
+
+## Seguridad
+
+- **La ESP32 decide siempre.** Suelo, obstáculos, base y batería mandan sobre cualquier orden.
+- Lo que la Pi ha puesto en marcha **se para si pasan 500 ms sin latido ni orden**.
+- `marcha` se mantiene mientras lleguen latidos; `v` y `w` a cero la paran.

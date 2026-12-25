@@ -1,0 +1,16 @@
+[Unit]
+Description=Cerebro del robot
+After=multi-user.target
+
+[Service]
+# Cambia "robot" si tu usuario de la Pi se llama de otra forma
+User=robot
+SupplementaryGroups=dialout
+WorkingDirectory=/home/robot/pi
+ExecStart=/home/robot/pi/.venv/bin/python -m cerebro
+RuntimeDirectory=cerebro
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=Modelo de lenguaje local (hailo-ollama)
+After=network.target
+
+[Service]
+# Cambia "robot" si tu usuario de la Pi se llama de otra forma
+User=robot
+ExecStart=/usr/bin/env hailo-ollama
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,2 @@
+# Único permiso de administrador del cerebro: apagar la Pi
+robot ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff

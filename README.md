@@ -2,7 +2,7 @@
 
 Código de la serie en vídeo que convierte una pantalla en un robot con inteligencia artificial en 40 pasos. Cada carpeta contiene el programa completo de un paso.
 
-**Diseño no probado físicamente.** Todos los programas compilan, pero no se han cargado en una placa real.
+**Diseño no probado físicamente.** Los programas de la placa compilan, pero no se han cargado en una placa real.
 
 ## Pasos
 
@@ -37,8 +37,19 @@ Código de la serie en vídeo que convierte una pantalla en un robot con intelig
 | 27 | [No se cae de la mesa](paso-27/paso-27.ino) | 3 módulos TCRT5000 |
 | 28 | [Se maneja con el móvil](paso-28/paso-28.ino) | — |
 | 29 | [Vuelve a cargar](paso-29/paso-29.ino) | 2 TSOP38238 y estación de carga con ESP32-C3 |
+| 30 | [Responde a su palabra](paso-30/paso-30.ino) | — |
+| 31 | [Estrena cerebro](paso-31/paso-31.ino) | Raspberry Pi 5 de 8 GB, ventilador, microSD y fuente |
+| 32 | [Alimenta los dos cerebros](paso-32/paso-32.ino) | Batería 2S de 6000 mAh y segundo convertidor |
+| 33 | [Ve](paso-33/paso-33.ino) | Camera Module 3 |
+| 34 | [Reconoce lo que ve](paso-34/paso-34.ino) | Raspberry Pi AI HAT+ 2 |
+| 35 | [Sigue a una persona](paso-35/paso-35.ino) | — |
+| 36 | [Entiende español](paso-36/paso-36.ino) | — |
+| 37 | [Habla](paso-37/paso-37.ino) | — |
+| 38 | [Conversa sin internet](paso-38/paso-38.ino) | — |
+| 39 | [Hace un mapa](paso-39/paso-39.ino) | RPLIDAR C1 |
+| 40 | [Decide solo](paso-40/paso-40.ino) | — |
 
-El resto de pasos se añadirá a medida que se publiquen los vídeos.
+Los pasos 31 a 40 incluyen la carpeta `pi/`, con el programa de la Raspberry Pi. Esa parte se ha probado con simuladores en un ordenador, no en una Raspberry Pi real.
 
 ## Cómo usarlo
 
@@ -102,5 +113,6 @@ Las piezas para imprimir están en [`carcasa/stl`](carcasa/stl) y las medidas se
 | 41 y 42 | Encoder izquierdo | 24 |
 | 39 y 40 | Encoder derecho | 24 |
 | 4 y 2 | Receptores infrarrojos izquierdo y derecho | 29 |
+| 19 y 20 | USB hacia la Raspberry Pi | 31 |
 
 La pantalla y los sensores se alimentan a 3,3 V. El amplificador, al pin de 5 V de la placa. Conecta siempre con el USB desenchufado.

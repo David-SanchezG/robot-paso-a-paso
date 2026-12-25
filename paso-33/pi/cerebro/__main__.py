@@ -1,0 +1,207 @@
+"""Programa principal: latido, telemetría y órdenes.
+
+El latido y todo lo que decide van en un solo hilo a propósito: si se
+cuelga, deja de latir y la ESP32 para los motores. La página de la cámara
+corre aparte y solo pide cosas.
+"""
+import argparse
+import json
+import os
+import select
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+from .camara import Buzon, crear_camara
+from .enlace import Enlace, buscar_puerto
+from .vista import Vista
+from .web import PUERTO_WEB, servir
+
+LATIDO_S = 0.2
+ENERGIA_S = 5
+REINTENTO_APAGAR_S = 10
+APAGAR = "sudo -n /usr/bin/systemctl poweroff"
+VCGENCMD = "vcgencmd"
+RESUMEN_S = 60
+SOCKET = "/run/cerebro/ordenes.sock"
+TEMPERATURA = "/sys/class/thermal/thermal_zone0/temp"
+
+
+def temperatura():
+    try:
+        with open(os.environ.get("CEREBRO_TEMP", TEMPERATURA)) as f:
+            return int(f.read()) / 1000
+    except (OSError, ValueError):
+        return None
+
+
+def throttled():
+    """Valor de `vcgencmd get_throttled`, o None si no se puede leer."""
+    try:
+        r = subprocess.run(
+            [os.environ.get("CEREBRO_VCGENCMD", VCGENCMD), "get_throttled"],
+            capture_output=True, text=True, timeout=2, check=True)
+        return int(r.stdout.strip().split("=")[1], 16)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+class Cerebro:
+    def __init__(self, enlace):
+        self.enlace = enlace
+        self.telemetria = None
+        self.recibidas = 0
+        self.siguiente_id = 1
+        self.esperando = {}      # id de orden -> quién la mandó
+        self.thr = None
+        self.apagando = False
+        self.ultimo_apagado = -REINTENTO_APAGAR_S
+        self.telemetria_en = 0.0
+        self.buzon = Buzon()
+        self.vista = Vista(self, crear_camara(self.buzon))
+
+    def latir(self):
+        estado = {"apagando": self.apagando,
+                  "camara": self.vista.indicador}
+        if self.thr is not None:
+            estado["thr"] = self.thr
+        self.enlace.enviar("L", json.dumps(estado).encode())
+
+    def mirar_energia(self):
+        antes, self.thr = self.thr, throttled()
+        if self.thr != antes:
+            print("get_throttled:",
+                  "no disponible" if self.thr is None else hex(self.thr))
+
+    def apagar(self):
+        ahora = time.monotonic()
+        if ahora - self.ultimo_apagado < REINTENTO_APAGAR_S:
+            return
+        self.ultimo_apagado = ahora
+        print("La ESP32 pide apagar la Raspberry Pi")
+        self.apagando = True
+        self.vista.parar()
+        self.latir()             # confirma antes de que paren el servicio
+        orden = os.environ.get("CEREBRO_APAGAR", APAGAR).split()
+        try:
+            subprocess.run(orden, timeout=10, check=True)
+        except (OSError, subprocess.SubprocessError) as e:
+            print("No puedo apagar:", e)
+            self.apagando = False
+            self.latir()
+
+    def mandar(self, orden, quien=None):
+        orden = dict(orden, id=self.siguiente_id)
+        self.siguiente_id += 1
+        if quien:
+            self.esperando[orden["id"]] = quien
+        self.enlace.orden(orden)
+
+    def trama(self, tipo, datos, ordenes):
+        try:
+            mensaje = json.loads(datos)
+        except ValueError:
+            print("Datos no válidos en una trama", tipo)
+            return
+        if tipo == "T":
+            self.recibir_telemetria(mensaje)
+        elif tipo == "R":
+            quien = self.esperando.pop(mensaje.get("id"), None)
+            if not mensaje.get("ok"):
+                print("La ESP32 no acepta la orden:", mensaje.get("msg"))
+            if quien:
+                try:
+                    ordenes.sendto(datos, quien)
+                except OSError:
+                    pass
+
+    def recibir_telemetria(self, t):
+        anterior, self.telemetria = self.telemetria, t
+        self.recibidas += 1
+        self.telemetria_en = time.monotonic()
+        if t.get("apagar"):
+            self.apagar()
+        if anterior is None:
+            print("Telemetría recibida. Estado:", t.get("estado"))
+            return
+        if t.get("estado") != anterior.get("estado"):
+            print("Estado:", t.get("estado"))
+        if t.get("info") != anterior.get("info"):      # botón mantenido
+            grados = temperatura()
+            if grados is not None:
+                texto = f"Pi {grados:.1f} C"
+                if self.thr:
+                    texto += f" {self.thr:#x}"
+                self.mandar({"o": "texto", "s": texto[:20]})
+
+    def atender_orden(self, ordenes):
+        datos, quien = ordenes.recvfrom(1024)
+        try:
+            orden = json.loads(datos)
+            if orden["o"] == "estado":
+                ordenes.sendto(json.dumps(self.telemetria).encode(), quien)
+                return
+            if orden["o"] == "camara":         # no llega a la ESP32
+                self.vista.pedir(bool(orden["v"]))
+                ordenes.sendto(b'{"ok":true,"msg":""}', quien)
+                return
+        except (ValueError, KeyError, TypeError):
+            ordenes.sendto(b'{"ok":false,"msg":"JSON no valido"}', quien)
+            return
+        self.mandar(orden, quien)
+
+
+def abrir_socket(ruta):
+    if os.path.exists(ruta):
+        os.unlink(ruta)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    s.bind(ruta)
+    os.chmod(ruta, 0o600)
+    return s
+
+
+def main():
+    p = argparse.ArgumentParser(prog="cerebro")
+    p.add_argument("--puerto", default=os.environ.get("CEREBRO_PUERTO"))
+    p.add_argument("--socket",
+                   default=os.environ.get("CEREBRO_SOCKET", SOCKET))
+    p.add_argument("--web", type=int,
+                   default=int(os.environ.get("CEREBRO_WEB", PUERTO_WEB)))
+    a = p.parse_args()
+    sys.stdout.reconfigure(line_buffering=True)
+    # Al parar el servicio se sale sin mandar nada: así la prueba de
+    # parada comprueba de verdad que la ESP32 se para sola
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+
+    puerto = a.puerto or buscar_puerto()
+    print("Puerto:", puerto)
+    enlace = Enlace(puerto)       # si falla, systemd lo vuelve a intentar
+    ordenes = abrir_socket(a.socket)
+    cerebro = Cerebro(enlace)
+    servir(cerebro, a.web)
+    latido = resumen = energia = time.monotonic()
+    while True:
+        ahora = time.monotonic()
+        if ahora >= energia:
+            cerebro.mirar_energia()
+            energia = ahora + ENERGIA_S
+        if ahora >= latido:
+            cerebro.latir()
+            latido = ahora + LATIDO_S
+        listos, _, _ = select.select([enlace, ordenes], [], [],
+                                     min(0.05, max(0, latido - ahora)))
+        for tipo, datos in enlace.leer(enlace in listos):
+            cerebro.trama(tipo, datos, ordenes)
+        if ordenes in listos:
+            cerebro.atender_orden(ordenes)
+        cerebro.vista.atender(time.monotonic())
+        if ahora - resumen >= RESUMEN_S:
+            resumen = ahora
+            print(f"Telemetrías: {cerebro.recibidas}  "
+                  f"bytes descartados: {enlace.analizador.tiradas}")
+
+
+if __name__ == "__main__":
+    main()

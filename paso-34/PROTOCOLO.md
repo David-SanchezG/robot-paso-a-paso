@@ -1,0 +1,91 @@
+# Protocolo entre el ESP32 y la Raspberry Pi (paso 34)
+
+Va por el segundo puerto USB de la ESP32 (USB nativo, pines 19 y 20), que en la Pi aparece como un puerto serie. El monitor de depuración sigue en el puerto UART.
+
+## Trama
+
+| Campo | Bytes | Contenido |
+|---|---|---|
+| Cabecera | 2 | `0xA5 0x5A` |
+| Tipo | 1 | Una letra |
+| Longitud | 2 | De los datos, little endian, 1024 como mucho |
+| Datos | 0 a 1024 | Según el tipo |
+| CRC | 2 | CRC-16/CCITT-FALSE de tipo, longitud y datos, little endian |
+
+CRC: polinomio `0x1021`, valor inicial `0xFFFF`, sin invertir. El de `123456789` es `0x29B1`.
+
+**Errores:** si la cabecera, la longitud o el CRC no valen, se descarta **un byte** y se vuelve a buscar. Una trama a medias que no avanza en 100 ms se abandona igual.
+
+## Tipos
+
+| Tipo | Sentido | Datos |
+|---|---|---|
+| `T` | ESP32 a Pi | Telemetría JSON, 10 veces por segundo |
+| `C` | Pi a ESP32 | Orden JSON |
+| `R` | ESP32 a Pi | Respuesta JSON: `{"id":1,"ok":false,"msg":"..."}` |
+| `L` | Pi a ESP32 | Latido, cada 200 ms: `{"apagando":false,"camara":false,"thr":0}` (`thr` es `vcgencmd get_throttled`; falta si no se puede leer) |
+| `A` | ESP32 a Pi | Audio del micrófono, PCM 16 bits, 16 kHz, mono. **Reservado para el paso 36: aún no se envía** |
+| `S` | Pi a ESP32 | Audio para el altavoz, mismo formato. **Reservado para el paso 37: ahora responde con un error** |
+
+## Telemetría
+
+```json
+{"bat":7.52,"pc":62,"dist":{"izq":2000,"der":430,"bajo":2000},
+ "suelo":{"ok":true,"falta":0},"base":false,"mov":"quieto",
+ "estado":"Listo","enc":[0,0],"rumbo":0.0,"info":0,"apagar":false,
+ "codigo":4821,"camara":false}
+```
+
+- `bat` en voltios (0: sin lectura), `pc` en tanto por ciento, distancias en milímetros.
+- `suelo.falta`: un bit por sensor que no ve suelo (1 izquierdo, 2 centro, 4 derecho).
+- `mov`: `quieto` o `marcha`. `enc`: cuentas de los dos motores. `rumbo`: grados, positivo a la derecha.
+- `info`: cambia cada vez que se mantiene el botón. La Pi contesta con su temperatura.
+- `apagar`: la ESP32 pide a la Pi que se apague (botón 5 s o batería a 6,6 V).
+- `estado` avisa de la subtensión de la Pi y de cómo va el apagado.
+
+- `codigo`: las 4 cifras que enseña el robot; la página de la cámara usa las mismas.
+- `camara`: la ESP32 confirma que está enseñando el punto rojo.
+
+## Cámara y punto rojo
+
+1. La Pi late con `camara: true`.
+2. La ESP32 pinta el punto y responde con `camara: true` en la telemetría. Solo entonces la Pi enciende la cámara.
+3. Para apagarla, primero se para la cámara y después se late `camara: false`.
+4. Sin confirmación durante 2 s, la Pi la apaga. Si la Pi enmudece, el punto se queda.
+
+La orden `{"o":"camara","v":true}` es local: la atiende la Pi y no llega a la ESP32.
+
+## Órdenes (lista cerrada)
+
+Todas llevan `"id"` (número) y `"o"`.
+
+| `o` | Campos | Límites |
+|---|---|---|
+| `cara` | `v`: normal, feliz, triste, enfadado, sorpresa, sueño | |
+| `gesto` | `v`: saludo, si, no, baile, susto | |
+| `cabeza` | `giro`, `inclina` (uno o los dos) | -60 a 60 y -20 a 20 grados |
+| `brazos` | `izq`, `der` | 0 a 120 grados |
+| `marcha` | `v`, `w` | `v` 0 a 150 mm/s (sin marcha atrás); `w` -70 a 70 grados/s |
+| `girar` | `grados` | -360 a 360, positivo a la derecha |
+| `avanzar` | `cm` | más de 0 y hasta 100 |
+| `parar` | | |
+| `casa` | | |
+| `volumen` | `n` | 0 a 10 |
+| `texto` | `s` | 20 caracteres sin tildes |
+
+Una orden fuera de la lista o de los límites no se cumple y la respuesta dice por qué.
+
+## Seguridad
+
+- **La ESP32 decide siempre.** Suelo, obstáculos, base y batería mandan sobre cualquier orden.
+- Lo que la Pi ha puesto en marcha **se para si pasan 500 ms sin latido ni orden**.
+- `marcha` se mantiene mientras lleguen latidos; `v` y `w` a cero la paran.
+
+## Apagado limpio
+
+Al apagarse, la Pi puede dejar sin corriente a la ESP32, así que el aviso va antes.
+
+1. La telemetría lleva `apagar: true` y la pantalla enseña ya una cuenta atrás de 20 s: "Apaga al llegar a 0". Las ruedas y los servos quedan parados y las órdenes se rechazan.
+2. La Pi late con `apagando: true` y ejecuta `systemctl poweroff`.
+3. Al llegar a 0, si la Pi confirmó y lleva 3 s sin latir: "Ya puedes apagar el interruptor".
+4. Si la Pi calla sin haber confirmado, la pantalla pide mirar su luz. Si a cero sigue latiendo, pide no cortar.

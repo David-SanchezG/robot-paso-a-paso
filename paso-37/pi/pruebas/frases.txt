@@ -1,0 +1,67 @@
+# frase ; orden esperada (nada = se tira) ; marcha (opcional)
+# El robot se llama Robot
+Robot, para. ; parar
+Para. ; parar
+¡Para ya! ; parar
+Párate ; parar
+Quieto. ; parar
+¡Alto! ; parar
+Stop ; parar
+Oye, para, para. ; parar
+No, no, para ; parar
+Detente ; parar
+Robot, no te muevas ; parar
+Robot, no me sigas ; parar
+Robot, ven ; ven
+Robot, ven aquí. ; ven
+Robot, ven para acá ; ven
+Robot, acércate ; ven
+Robot, sígueme ; seguir
+Robot, ven conmigo ; seguir
+Robot, vete a casa ; casa
+Robot, vete para casa ; casa
+Robot, vuelve a la base ; casa
+Robot, baila ; baila
+Robot, baila un poco, por favor ; baila
+Robot, saluda ; saluda
+Robot, saluda a la abuela ; saluda
+Robot, ¿qué hora es? ; hora
+Robot, dime qué hora es ; hora
+Robot, ¿qué ves? ; que_ves
+Robot, ¿qué temperatura hace? ; temperatura
+Robot, ¿cuántos grados hay aquí? ; temperatura
+Robot, más alto ; mas_alto
+Robot, sube el volumen ; mas_alto
+Robot, habla más bajo ; mas_bajo
+Robot, duérmete ; dormir
+Robot, ¿cómo te llamas? ; nombre
+Robot ven ; ven
+Robor, ven ; ven
+Ro bot, baila ; baila
+¡Robot! Sígueme. ; seguir
+# Trampas: sin nombre no hay orden
+Ven ; nada
+Ven aquí ; nada
+Baila ; nada
+¿Qué hora es? ; nada
+Vete a casa ; nada
+El robot no me hace caso ; nada
+Mañana voy a comprar un robot de cocina ; nada
+Rebeca, ven ; nada
+Compré pan y leche esta mañana ; nada
+Me voy a dormir ; nada
+Ayer salimos a bailar con ellos ; nada
+Esto lo compré ayer para la cocina de casa ; nada
+# Trampas: parar de más es aceptable
+Para mañana ; parar
+¿Es para mí? ; parar
+Lo que quiero es que te pongas a ordenar para mañana ; charla_o_nada
+# Trampas: con nombre, lo dudoso no mueve nada
+Robot, ven a ver esto mañana ; charla
+Robot, mañana vienen a casa ; charla
+Robot, no vengas ; parar
+Robot, ¿sabes bailar el tango? ; charla
+Robot, cuéntame un chiste para los niños pequeños ; charla
+Robot, cuéntame un chiste para los niños pequeños ; parar ; marcha
+Robot, ¿para qué sirve una brújula en el monte? ; charla
+La comida es para los niños del colegio ; parar ; marcha
