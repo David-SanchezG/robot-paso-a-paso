@@ -2291,7 +2291,8 @@ void leerBateria() {
     Serial.printf("Batería: %.2f V  %d %%\n", v, porcentajeBateria(v));
   }
 
-  if (v <= APAGAR_PI_V && !hayContacto()) {
+  // También en la base: si la carga no alcanza, la batería sigue bajando
+  if (v <= APAGAR_PI_V) {
     if (!contandoApagarPi) {
       contandoApagarPi = true;
       inicioApagarPi = ahora;
@@ -2303,7 +2304,7 @@ void leerBateria() {
   }
 
   // La placa no se duerme mientras la Pi se está apagando
-  if (v <= APAGAR_V && !hayContacto() && !enCuenta(apagado)) {
+  if (v <= APAGAR_V && !enCuenta(apagado)) {
     if (!contandoCritica) {
       contandoCritica = true;
       inicioCritica = ahora;

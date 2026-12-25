@@ -70,6 +70,8 @@ Desde el paso 9, escribe tu wifi en `secretos.h` antes de cargar. **No subas ese
 | Adafruit BME280 Library | 2.3.0 | Desde el 10 |
 | VL53L1X, de Pololu | 1.3.1 | Desde el 12 |
 | Adafruit MPU6050 | 2.2.9 | Desde el 13 |
+| Adafruit PWM Servo Driver Library | 3.0.3 | Desde el 19 |
+| Adafruit MCP23017 Arduino Library | 2.3.2 | Desde el 26 |
 
 `ESP_I2S`, `WiFi`, `Preferences`, `WebServer` y `ESPmDNS` ya vienen con las placas esp32.
 

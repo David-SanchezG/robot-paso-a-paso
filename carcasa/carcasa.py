@@ -55,7 +55,7 @@ def base():
     for s in (-1, 1):                                           # cunas de los motores
         p += caja(26, 30, 21 - SUELO, s * 37, 0, SUELO)
         p -= caja(30, 12.3, 30, s * 37, 0, EJE_RUEDA - 5.1)
-        for y in (-11, 11): p -= cil(1.25, 14, s * 37, y, 8)
+        for y in (-11, 11): p -= cil(TORNILLO25 / 2, 14, s * 37, y, 8)
         p -= caja(22.5, RUEDA[0] + 5, 60, s * 62.2, 0, -1) & cil(RI, 60, z=-1)
     for a, b, x, y in ((75.6, 2, 0, -13.9), (75.6, 2, 0, -54.4), (2, 42.5, 37.8, -34.2), (2, 42.5, -37.8, -34.2)):
         p += caja(a, b, 10, x, y, SUELO)                        # cajón de la batería 72 x 38

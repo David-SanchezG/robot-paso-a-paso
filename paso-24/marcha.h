@@ -71,6 +71,8 @@ struct Rueda {
   float hechoMm;           // en el sentido pedido
   long inicio;             // cuentas al empezar
   bool llegada;
+  long referencia;                 // para notar si no cuenta
+  unsigned long ultimoMovimiento;
 };
 
 // Todo lo de abajo lo protege candadoMarcha
@@ -107,6 +109,18 @@ void cortarMotores(AvisoMarcha aviso) {
   avisoMarcha = aviso;
 }
 
+// Se le da fuerza y el encoder no cuenta: atascada o sin señal
+const unsigned long ATASCO_MS = 500;
+const long ATASCO_CUENTAS = 5;
+bool sinContar(Rueda &r, long cuentas, unsigned long ahora) {
+  if (r.llegada || labs(cuentas - r.referencia) >= ATASCO_CUENTAS) {
+    r.referencia = cuentas;
+    r.ultimoMovimiento = ahora;
+    return false;
+  }
+  return ahora - r.ultimoMovimiento >= ATASCO_MS;
+}
+
 // Un paso de una rueda: acelera suave y frena al final
 void pasoRueda(Rueda &r, long cuentas) {
   float sentido = r.objetivoMm >= 0 ? 1 : -1;
@@ -130,11 +144,14 @@ void pasoMarcha() {
   leerCuentas(izq, der);
   pasoRueda(ruedaIzq, izq);
   pasoRueda(ruedaDer, der);
+  bool paradaIzq = sinContar(ruedaIzq, izq, millis());
+  bool paradaDer = sinContar(ruedaDer, der, millis());
   if (ruedaIzq.hechoMm < -AL_REVES_MM || ruedaDer.hechoMm < -AL_REVES_MM) {
     cortarMotores(ENCODER_AL_REVES);
   } else if (ruedaIzq.llegada && ruedaDer.llegada) {
     cortarMotores(TERMINADO);
-  } else if (millis() - inicioMarchaMs > limiteMarchaMs) {
+  } else if (paradaIzq || paradaDer
+             || millis() - inicioMarchaMs > limiteMarchaMs) {
     cortarMotores(NO_LLEGA);
   }
 }
@@ -196,6 +213,9 @@ void empezarMarcha(float izqMm, float derMm, bool giro) {
   ruedaIzq.llegada = ruedaDer.llegada = false;
   girandoSitio = giro;
   inicioMarchaMs = millis();
+  ruedaIzq.referencia = izq;
+  ruedaDer.referencia = der;
+  ruedaIzq.ultimoMovimiento = ruedaDer.ultimoMovimiento = inicioMarchaMs;
   // Tiempo de sobra: si se pasa, algo falla
   limiteMarchaMs = 3000 + max(fabsf(izqMm), fabsf(derMm)) * 20;
   avisoMarcha = SIN_AVISO;
