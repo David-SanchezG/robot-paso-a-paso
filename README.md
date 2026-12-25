@@ -31,6 +31,12 @@ Código de la serie en vídeo que convierte una pantalla en un robot con intelig
 | 21 | [Sigue tu mano](paso-21/paso-21.ino) | Segundo VL53L1X |
 | 22 | [Mueve los brazos](paso-22/paso-22.ino) | 2 servos MG90S y 2 brazos impresos |
 | 23 | [Combina gestos](paso-23/paso-23.ino) | — |
+| 24 | [Rueda](paso-24/paso-24.ino) | 2 motores Pololu 5139, TB6612FNG, 2 ruedas y 2 bolas locas |
+| 25 | [Avanza recto](paso-25/paso-25.ino) | — |
+| 26 | [Esquiva obstáculos](paso-26/paso-26.ino) | Tercer VL53L1X y expansor MCP23017 |
+| 27 | [No se cae de la mesa](paso-27/paso-27.ino) | 3 módulos TCRT5000 |
+| 28 | [Se maneja con el móvil](paso-28/paso-28.ino) | — |
+| 29 | [Vuelve a cargar](paso-29/paso-29.ino) | 2 TSOP38238 y estación de carga con ESP32-C3 |
 
 El resto de pasos se añadirá a medida que se publiquen los vídeos.
 
@@ -91,5 +97,10 @@ Las piezas para imprimir están en [`carcasa/stl`](carcasa/stl) y las medidas se
 | 15 | Micrófono, SD (comparte los pines 5 y 6 con el amplificador) | 14 |
 | 1 | Tensión de la batería, con divisor de 100 kΩ y 47 kΩ | 17 |
 | 17 | XSHUT del sensor de distancia derecho | 21 |
+| 21 y 47 | Motor izquierdo, AIN1 y AIN2 | 24 |
+| 13 y 16 | Motor derecho, BIN1 y BIN2 | 24 |
+| 41 y 42 | Encoder izquierdo | 24 |
+| 39 y 40 | Encoder derecho | 24 |
+| 4 y 2 | Receptores infrarrojos izquierdo y derecho | 29 |
 
 La pantalla y los sensores se alimentan a 3,3 V. El amplificador, al pin de 5 V de la placa. Conecta siempre con el USB desenchufado.
